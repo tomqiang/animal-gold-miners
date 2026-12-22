@@ -286,6 +286,46 @@ func run_test() -> void:
 	assert(is_equal_approx(controller.pull_multiplier, 1.0))
 	assert(is_equal_approx(controller.diamond_multiplier, 1.0))
 	assert(controller.purchased_shop_choices.is_empty())
+	# Team deliveries keep the combo chain alive for either miner.
+	controller.reset_combo()
+	controller.update_delivery_combo(3, 100)
+	assert(controller.update_delivery_combo(1, 100) > 0)
+	# Pause freezes the clock and resume continues it.
+	controller.start_new_game()
+	var time_before_pause: float = controller.time_left
+	controller.pause_game()
+	assert(controller.state == GoldMinerController.State.PAUSED)
+	assert(paused)
+	await process_frame
+	await process_frame
+	assert(is_equal_approx(controller.time_left, time_before_pause))
+	controller.resume_game()
+	assert(controller.state == GoldMinerController.State.PLAYING)
+	assert(not paused)
+	# Retry restores the run as it was when the failed level started.
+	controller.run_money = 1234
+	controller.team_wallet = 777
+	controller.p1_dynamite = 0
+	controller.take_level_snapshot()
+	controller.run_money = 2000
+	controller.team_wallet = 50
+	controller.resolve_level(false)
+	assert(controller.state == GoldMinerController.State.GAME_OVER)
+	controller.retry_level()
+	assert(controller.state == GoldMinerController.State.PLAYING)
+	assert(controller.run_money == 1234)
+	assert(controller.team_wallet == 777)
+	assert(controller.p1_dynamite == 0)
+	# A hook that is still reeling in keeps the level open briefly after time runs out.
+	controller.time_left = 0.0
+	controller.hooks[0].state = MiningHook.State.CARRYING
+	await process_frame
+	assert(controller.state == GoldMinerController.State.PLAYING)
+	controller.hooks[0].state = MiningHook.State.SWINGING
+	controller.hooks[1].state = MiningHook.State.SWINGING
+	await process_frame
+	assert(controller.state != GoldMinerController.State.PLAYING)
+	controller.return_to_menu()
 	print("GoldMiner smoke test passed")
 	controller.queue_free()
 	await process_frame

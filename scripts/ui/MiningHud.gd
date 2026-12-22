@@ -12,6 +12,9 @@ signal settings_applied(values: Dictionary)
 signal settings_cancelled
 signal difficulty_selected(difficulty_id: String)
 signal level_celebration_finished
+signal overlay_action_pressed(action_id: String)
+signal pause_requested
+signal touch_dynamite_pressed(player_index: int)
 
 const GOLD_ICON: Texture2D = preload("res://assets/items/gold_cluster.png")
 const DIAMOND_ICON: Texture2D = preload("res://assets/items/diamond.png")
@@ -89,10 +92,14 @@ var p2_portrait: TextureRect
 var p1_pose_state: int = 0
 var p2_pose_state: int = 0
 var header_rope_connector: Control
+var overlay_action_row: Control = Control.new()
+var pause_button: Button = Button.new()
+var touch_dynamite_buttons: Array[Button] = []
 
 func _ready() -> void:
 	layer = 10
 	build()
+	build_extras()
 
 func _process(delta: float) -> void:
 	ui_time += delta
@@ -404,7 +411,7 @@ func build() -> void:
 	footer_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	footer_label.position = Vector2(12.0, 2.0)
 	footer_label.size = Vector2(956.0, 34.0)
-	footer_label.text = "一二：S 放钩 · W 炸药     布布：↓ 放钩 · ↑ 炸药     巨型黄金需双人牵引"
+	footer_label.text = "一二：S 放钩 · W 炸药     布布：↓ 放钩 · ↑ 炸药     Esc 暂停 · 巨型黄金需双人牵引"
 	footer_panel.add_child(footer_label)
 
 	depth_meter = DepthMeterScript.new() as Control
@@ -763,6 +770,7 @@ func show_overlay(title: String, body: String, hint: String) -> void:
 	set_combo(0, 0.0)
 	menu_actions.visible = false
 	difficulty_actions.visible = false
+	overlay_action_row.visible = false
 	objective_panel.visible = false
 	if depth_meter != null:
 		depth_meter.visible = false
@@ -774,6 +782,7 @@ func show_overlay(title: String, body: String, hint: String) -> void:
 func hide_overlay() -> void:
 	overlay.visible = false
 	menu_actions.visible = false
+	overlay_action_row.visible = false
 	difficulty_actions.visible = false
 	if depth_meter != null:
 		depth_meter.visible = true
@@ -928,3 +937,83 @@ func _on_exit_pressed() -> void:
 
 func _on_difficulty_pressed(difficulty_id: String) -> void:
 	difficulty_selected.emit(difficulty_id)
+
+# --- Pause, retry and touch controls -------------------------------------
+
+func build_extras() -> void:
+	# The pause button sits in the free top-right corner of the header.
+	pause_button.position = Vector2(1786.0, 34.0)
+	pause_button.size = Vector2(112.0, 52.0)
+	pause_button.text = "暂停"
+	pause_button.focus_mode = Control.FOCUS_NONE
+	pause_button.add_theme_font_size_override("font_size", 20)
+	pause_button.add_theme_color_override("font_color", Color("6a461c"))
+	pause_button.add_theme_stylebox_override("normal", make_style(Color("ffd85a"), Color("cf9a27"), 18, 3))
+	pause_button.add_theme_stylebox_override("hover", make_style(Color("ffe888"), Color("8c5e13"), 18, 3))
+	pause_button.add_theme_stylebox_override("pressed", make_style(Color("e1ad34"), Color("754915"), 18, 3))
+	pause_button.pressed.connect(func() -> void: pause_requested.emit())
+	exit_button.get_parent().add_child(pause_button)
+	exit_button.focus_mode = Control.FOCUS_NONE
+
+	overlay_action_row.position = Vector2(72.0, 414.0)
+	overlay_action_row.size = Vector2(776.0, 78.0)
+	overlay_action_row.visible = false
+	overlay.add_child(overlay_action_row)
+
+	var touch_specs: Array = [
+		[0, "一二\n炸药", Vector2(24.0, 940.0), Color(0.12, 0.30, 0.34, 0.78), Color("73dae6")],
+		[1, "布布\n炸药", Vector2(1676.0, 940.0), Color(0.32, 0.20, 0.22, 0.78), Color("e6a06d")],
+	]
+	for spec: Array in touch_specs:
+		var button: Button = Button.new()
+		button.position = spec[2]
+		button.size = Vector2(220.0, 116.0)
+		button.text = spec[1]
+		button.focus_mode = Control.FOCUS_NONE
+		button.add_theme_font_size_override("font_size", 26)
+		button.add_theme_color_override("font_color", Color("fff6d9"))
+		button.add_theme_stylebox_override("normal", make_style(spec[3], spec[4], 24, 3))
+		button.add_theme_stylebox_override("hover", make_style(spec[3], spec[4], 24, 3))
+		button.add_theme_stylebox_override("pressed", make_style(spec[3].lightened(0.25), spec[4], 24, 3))
+		button.pressed.connect(touch_dynamite_pressed.emit.bind(int(spec[0])))
+		button.visible = false
+		add_child(button)
+		touch_dynamite_buttons.append(button)
+
+func show_overlay_actions(actions: Array) -> void:
+	# actions: [[action_id, label], ...] laid out as one row of equal buttons.
+	for child: Node in overlay_action_row.get_children():
+		child.queue_free()
+	var count: int = maxi(1, actions.size())
+	var gap: float = 22.0
+	var width: float = (overlay_action_row.size.x - gap * float(count - 1)) / float(count)
+	for action_index: int in range(actions.size()):
+		var action: Array = actions[action_index]
+		var button: Button = Button.new()
+		button.position = Vector2(float(action_index) * (width + gap), 0.0)
+		button.size = Vector2(width, 72.0)
+		button.text = String(action[1])
+		button.focus_mode = Control.FOCUS_NONE
+		button.add_theme_font_size_override("font_size", 26)
+		button.add_theme_color_override("font_color", Color("fff8d7"))
+		var is_primary: bool = action_index == 0
+		button.add_theme_stylebox_override("normal", make_style(Color("34904c") if is_primary else Color("87552d"), Color("d9f28b") if is_primary else Color("e6b660"), 16, 3))
+		button.add_theme_stylebox_override("hover", make_style(Color("50b961") if is_primary else Color("a96e38"), Color("ffffbb"), 16, 3))
+		button.add_theme_stylebox_override("pressed", make_style(Color("1d6c37") if is_primary else Color("67401f"), Color("a8d86a"), 16, 3))
+		button.pressed.connect(overlay_action_pressed.emit.bind(String(action[0])))
+		overlay_action_row.add_child(button)
+	overlay_action_row.visible = true
+
+func set_play_controls_visible(is_playing: bool, show_touch: bool) -> void:
+	pause_button.visible = is_playing
+	for button: Button in touch_dynamite_buttons:
+		button.visible = is_playing and show_touch
+
+func is_point_on_touch_control(point: Vector2) -> bool:
+	var controls: Array[Control] = [exit_button, pause_button]
+	for button: Button in touch_dynamite_buttons:
+		controls.append(button)
+	for control: Control in controls:
+		if control.is_visible_in_tree() and control.get_global_rect().has_point(point):
+			return true
+	return false
