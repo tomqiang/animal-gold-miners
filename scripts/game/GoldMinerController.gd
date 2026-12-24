@@ -73,6 +73,8 @@ var best_total: int = 0
 var best_levels_cleared: int = 0
 var aim_guide: Node2D
 var touch_enabled: bool = false
+var sync: MineSync
+var default_footer: String = ""
 
 func _ready() -> void:
 	# The controller keeps listening while the tree is paused; everything that
@@ -110,13 +112,56 @@ func _ready() -> void:
 	hud.overlay_action_pressed.connect(_on_overlay_action)
 	hud.pause_requested.connect(pause_game)
 	hud.touch_dynamite_pressed.connect(use_dynamite)
+	hud.duo_requested.connect(func() -> void: sync.link.open_lobby())
 	if touch_enabled:
 		hud.footer_label.text = "点屏幕左半边：一二放钩     点右半边：布布放钩     角落按钮放炸药"
+	default_footer = hud.footer_label.text
+	if sync == null:
+		sync = MineSync.new()
+	sync.name = "MineSync"
+	sync.controller = self
+	add_child(sync)
+	hud.set_duo_available(sync.link.is_available())
 	create_hooks()
 	apply_settings_to_hooks()
 	apply_audio_settings()
 	apply_display_settings()
 	show_menu()
+
+## Everything both players should see or hear goes through here, so the second
+## device can show the same thing.
+func fx(target: String, method: String, args: Array = []) -> void:
+	fx_target(target).callv(method, args)
+	sync.mirror(target, method, args)
+
+func fx_target(target: String) -> Object:
+	match target:
+		"feedback": return feedback_director
+		"audio": return audio_director
+		_: return hud
+
+func show_play_controls(is_playing: bool) -> void:
+	hud.set_play_controls_visible(is_playing, touch_enabled)
+	if sync.is_online():
+		hud.hide_touch_dynamite(1 - sync.link.role)
+
+func show_role_hint() -> void:
+	if not sync.is_online():
+		hud.footer_label.text = default_footer
+		return
+	var my_name: String = "一二" if sync.link.role == 0 else "布布"
+	hud.footer_label.text = "你是%s：点屏幕任意处放钩     角落按钮放炸药" % my_name if touch_enabled else "你是%s：S 或 ↓ 放钩 · W 或 ↑ 炸药     Esc 暂停 · 巨型黄金需双人牵引" % my_name
+
+## The page was reloaded and the partner gave the mine back: wait for a tap
+## instead of dropping the player straight into a running clock.
+func resume_after_restore() -> void:
+	if state == State.PLAYING:
+		pause_game()
+
+func refresh_event_glow() -> void:
+	for item in mine_items:
+		if is_instance_valid(item):
+			item.set_event_active(is_item_boosted_by_event(item))
 
 func create_hooks() -> void:
 	var yier_hook: MiningHook = MiningHookScript.new() as MiningHook
@@ -147,6 +192,9 @@ func _process(delta: float) -> void:
 		if toast_time <= 0.0:
 			hud.show_toast("")
 	if state != State.PLAYING:
+		return
+	if sync.is_replica():
+		sync.replica_process(delta)
 		return
 	level_elapsed += delta
 	update_combo(delta)
@@ -227,6 +275,12 @@ func _input(event: InputEvent) -> void:
 		return
 	if time_left <= 0.0:
 		return
+	if sync.is_online():
+		if key_event.physical_keycode == KEY_S or key_event.keycode == KEY_DOWN:
+			sync.cast_mine()
+		elif key_event.physical_keycode == KEY_W or key_event.keycode == KEY_UP:
+			use_dynamite(sync.link.role)
+		return
 	if key_event.physical_keycode == KEY_S:
 		hooks[0].release_hook()
 	elif key_event.keycode == KEY_DOWN:
@@ -241,25 +295,32 @@ func handle_touch(point: Vector2) -> void:
 		return
 	if hud.is_point_on_touch_control(point) or point.y < MINE_RECT.position.y - 70.0:
 		return
+	if sync.is_online():
+		sync.cast_mine()
+		return
 	var viewport_width: float = get_viewport().get_visible_rect().size.x
 	hooks[0 if point.x < viewport_width * 0.5 else 1].release_hook()
 
 func pause_game() -> void:
 	if state != State.PLAYING:
 		return
+	if sync.ask("pause"):
+		return
 	state = State.PAUSED
 	get_tree().paused = true
-	hud.set_play_controls_visible(false, touch_enabled)
-	hud.show_overlay("暂停中", "第 %d 关 · 还剩 %d 秒\n累计 $%d / 目标 $%d" % [current_level + 1, int(ceili(time_left)), run_money, current_goal()], "按 Esc / P 继续 · 按 Q 回主菜单")
-	hud.show_overlay_actions([["resume", "继续"], ["menu", "回主菜单"]])
+	show_play_controls(false)
+	fx("hud", "show_overlay", ["暂停中", "第 %d 关 · 还剩 %d 秒\n累计 $%d / 目标 $%d" % [current_level + 1, int(ceili(time_left)), run_money, current_goal()], "按 Esc / P 继续 · 按 Q 回主菜单"])
+	fx("hud", "show_overlay_actions", [[["resume", "继续"], ["menu", "回主菜单"]]])
 
 func resume_game() -> void:
 	if state != State.PAUSED:
 		return
+	if sync.ask("resume") or sync.must_wait():
+		return
 	get_tree().paused = false
 	state = State.PLAYING
-	hud.hide_overlay()
-	hud.set_play_controls_visible(true, touch_enabled)
+	fx("hud", "hide_overlay", [])
+	show_play_controls(true)
 	update_hud()
 
 func _on_overlay_action(action_id: String) -> void:
@@ -271,6 +332,8 @@ func _on_overlay_action(action_id: String) -> void:
 
 func retry_level() -> void:
 	if state != State.GAME_OVER or level_snapshot.is_empty():
+		return
+	if sync.ask("retry") or sync.must_wait():
 		return
 	current_level = int(level_snapshot["level"])
 	run_money = int(level_snapshot["run_money"])
@@ -292,6 +355,8 @@ func take_level_snapshot() -> void:
 	}
 
 func start_new_game() -> void:
+	if sync.ask("start") or sync.must_wait():
+		return
 	get_tree().paused = false
 	current_level = 0
 	p1_dynamite = game_settings.initial_dynamite
@@ -329,21 +394,27 @@ func spawn_level() -> void:
 	goal_reached = run_money >= current_goal()
 	reset_combo()
 	for spec in MineLevelCatalog.spawns(current_level):
-		var item: MineItem = MineItemScript.new() as MineItem
-		item.process_mode = Node.PROCESS_MODE_PAUSABLE
-		add_child(item)
-		item.configure(spec)
-		mine_items.append(item)
+		add_item(spec)
 	for hook in hooks:
 		hook.begin_retract()
 	state = State.PLAYING
-	hud.hide_overlay()
-	hud.set_play_controls_visible(true, touch_enabled)
+	fx("hud", "hide_overlay", [])
+	show_play_controls(true)
 	if goal_reached:
 		show_toast("此前的超额收入已覆盖本关累计目标 · 继续淘金为后续关卡储备")
 	else:
 		show_toast(MineLevelCatalog.intro_tip(current_level))
 	update_hud()
+	sync.level_started()
+
+func add_item(spec: MineSpawnSpec) -> MineItem:
+	var item: MineItem = MineItemScript.new() as MineItem
+	item.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(item)
+	item.configure(spec)
+	mine_items.append(item)
+	sync.item_added(item)
+	return item
 
 func clear_items() -> void:
 	for item in mine_items:
@@ -368,8 +439,8 @@ func check_hook_collisions() -> void:
 				continue
 			if intersects_item and item.attach_hook(hook):
 				hook.attach_item(item)
-				feedback_director.play_catch(item.position, item.kind)
-				audio_director.play_catch(item.kind)
+				fx("feedback", "play_catch", [item.position, item.kind])
+				fx("audio", "play_catch", [item.kind])
 				if item.requires_team_lift and item.hook_owners.size() == 1:
 					show_toast("巨型黄金太重了！另一位矿工快来帮忙牵引。")
 				break
@@ -380,11 +451,12 @@ func trigger_hazard(item: MineItem, hook: MiningHook) -> void:
 	var penalty: float = MineLevelCatalog.hazard_penalty(current_level) * GoldMinerDifficultyScript.miss_multiplier(game_settings.difficulty_id)
 	time_left = maxf(0.0, time_left - penalty)
 	hook.react_to_hazard()
-	feedback_director.play_dynamite(item.position)
-	feedback_director.play_penalty(item.position + Vector2(0.0, -58.0), penalty)
-	audio_director.play("dynamite", 0.5)
+	fx("feedback", "play_dynamite", [item.position])
+	fx("feedback", "play_penalty", [item.position + Vector2(0.0, -58.0), penalty])
+	fx("audio", "play", ["dynamite", 0.5])
 	show_toast("碰到危险炸弹！强制回钩 · -%.1f 秒" % penalty)
 	mine_items.erase(item)
+	sync.item_removed(item)
 	item.queue_free()
 
 func apply_hook_aim_assist(hook: MiningHook) -> void:
@@ -460,16 +532,17 @@ func deliver_item(item: MineItem) -> void:
 	var depth_text: String = " · 深层 +$%d" % depth_bonus if depth_bonus > 0 else ""
 	var challenge_text: String = " · 挑战奖励 +$%d" % challenge_reward if challenge_reward > 0 else ""
 	show_toast("收获 $%d%s%s%s%s" % [final_value, team_lift_bonus, combo_text, depth_text, challenge_text])
-	feedback_director.play_delivery(item.position, final_value, combo_bonus)
+	fx("feedback", "play_delivery", [item.position, final_value, combo_bonus])
 	if combo_count >= 2:
-		feedback_director.play_combo(item.position, combo_count)
-	audio_director.play_delivery(item.kind, combo_count)
-	hud.pulse_money(final_value)
+		fx("feedback", "play_combo", [item.position, combo_count])
+	fx("audio", "play_delivery", [item.kind, combo_count])
+	fx("hud", "pulse_money", [final_value])
 	for owner in item.hook_owners:
 		if is_instance_valid(owner):
 			owner.finish_delivery()
 	item.detach_all_hooks()
 	mine_items.erase(item)
+	sync.item_removed(item)
 	item.queue_free()
 	check_goal_reached()
 
@@ -478,9 +551,9 @@ func check_goal_reached() -> void:
 		return
 	goal_reached = true
 	show_toast("累计目标已达成！剩余 %.0f 秒继续淘金，为下一关提前储备。" % ceili(time_left))
-	feedback_director.play_level_event("达标！继续淘金！", Vector2(960.0, 410.0))
-	audio_director.play("event", -1.0)
-	hud.play_goal_reached()
+	fx("feedback", "play_level_event", ["达标！继续淘金！", Vector2(960.0, 410.0)])
+	fx("audio", "play", ["event", -1.0])
+	fx("hud", "play_goal_reached", [])
 
 func award_player_money(item: MineItem, amount: int) -> void:
 	var owners: Array[MiningHook] = []
@@ -499,6 +572,10 @@ func award_player_money(item: MineItem, amount: int) -> void:
 			p2_money += amount
 
 func use_dynamite(hook_index: int) -> void:
+	if sync.is_replica():
+		if hook_index == sync.link.role:
+			sync.ask("dynamite")
+		return
 	if state != State.PLAYING or hook_index < 0 or hook_index >= hooks.size():
 		return
 	var hook: MiningHook = hooks[hook_index]
@@ -511,15 +588,16 @@ func use_dynamite(hook_index: int) -> void:
 		p2_dynamite -= 1
 	var item: MineItem = hook.carried_item
 	show_toast("砰！丢弃了 %s，钩子快速收回。" % item_name(item.kind))
-	hud.play_dynamite_used(hook_index)
+	fx("hud", "play_dynamite_used", [hook_index])
 	hook.play_dynamite_reaction()
-	feedback_director.call("play_dynamite_throw", hook.rope_origin_world() + Vector2(0.0, -32.0), item.position)
-	audio_director.play("dynamite_throw", -1.0)
+	fx("feedback", "play_dynamite_throw", [hook.rope_origin_world() + Vector2(0.0, -32.0), item.position])
+	fx("audio", "play", ["dynamite_throw", -1.0])
 	for owner in item.hook_owners:
 		if is_instance_valid(owner):
 			owner.begin_retract()
 	item.detach_all_hooks()
 	mine_items.erase(item)
+	sync.item_removed(item)
 	item.queue_free()
 	update_hud()
 
@@ -536,45 +614,49 @@ func resolve_level(success: bool) -> void:
 			item.detach_all_hooks()
 	for hook in hooks:
 		hook.begin_retract()
-	hud.set_play_controls_visible(false, touch_enabled)
+	show_play_controls(false)
 	if not success:
 		state = State.GAME_OVER
-		audio_director.play("miss", -1.0)
+		fx("audio", "play", ["miss", -1.0])
 		var record_line: String = record_text(update_records(current_level))
-		hud.show_overlay("时间到，累计目标差一点！", "累计收入 $%d / 累计目标 $%d，还差 $%d。\n%s\n%s" % [run_money, current_goal(), maxi(0, current_goal() - run_money), level_split_text(), record_line], "按 R 重试本关 · 按 Enter / Space 从第一关开始")
-		hud.show_overlay_actions([["retry", "重试本关"], ["restart", "从第一关开始"], ["menu", "主菜单"]])
+		fx("hud", "show_overlay", ["时间到，累计目标差一点！", "累计收入 $%d / 累计目标 $%d，还差 $%d。\n%s\n%s" % [run_money, current_goal(), maxi(0, current_goal() - run_money), level_split_text(), record_line], "按 R 重试本关 · 按 Enter / Space 从第一关开始"])
+		fx("hud", "show_overlay_actions", [[["retry", "重试本关"], ["restart", "从第一关开始"], ["menu", "主菜单"]]])
 		return
 	state = State.CELEBRATION
-	audio_director.play("clear", 0.5)
-	hud.show_level_celebration(current_level + 1, level_money, current_goal(), run_money, level_start_money)
+	fx("audio", "play", ["clear", 0.5])
+	fx("hud", "show_level_celebration", [current_level + 1, level_money, current_goal(), run_money, level_start_money])
 
 func _on_level_celebration_finished() -> void:
 	if state != State.CELEBRATION:
 		return
+	if sync.is_replica():
+		return
 	if current_level >= MineLevelCatalog.LEVEL_COUNT - 1:
 		state = State.VICTORY
 		var record_line: String = record_text(update_records(MineLevelCatalog.LEVEL_COUNT))
-		hud.show_overlay("黄金矿洞大丰收！", "一二和布布完成了七座矿洞的团队挑战。\n七关累计收入：$%d · 一二 $%d · 布布 $%d\n%s" % [run_money, p1_money, p2_money, record_line], "按 Enter / Space 再玩一次")
-		hud.show_overlay_actions([["restart", "再玩一次"], ["menu", "主菜单"]])
+		fx("hud", "show_overlay", ["黄金矿洞大丰收！", "一二和布布完成了七座矿洞的团队挑战。\n七关累计收入：$%d · 一二 $%d · 布布 $%d\n%s" % [run_money, p1_money, p2_money, record_line], "按 Enter / Space 再玩一次"])
+		fx("hud", "show_overlay_actions", [[["restart", "再玩一次"], ["menu", "主菜单"]]])
 		return
 	update_records(current_level + 1)
 	state = State.SHOP
 	purchased_shop_choices.clear()
-	hud.show_shop(team_wallet, run_money, level_money, current_goal(), int(ceili(time_left)))
-	hud.show_shop_message("%s\n商店只扣“可用金币”，累计成绩不会减少。买好后按 Enter 或点右下角出发。" % level_split_text())
+	fx("hud", "show_shop", [team_wallet, run_money, level_money, current_goal(), int(ceili(time_left))])
+	fx("hud", "show_shop_message", ["%s\n商店只扣“可用金币”，累计成绩不会减少。买好后按 Enter 或点右下角出发。" % level_split_text()])
 
 func purchase_shop_item(choice: int) -> void:
 	if state != State.SHOP or choice < 1 or choice > MineShopCatalogScript.CHOICE_COUNT:
+		return
+	if sync.ask("buy", choice):
 		return
 	if bool(purchased_shop_choices.get(choice, false)):
 		return
 	var price: int = MineShopCatalogScript.price(choice)
 	if team_wallet < price:
-		hud.show_shop_message("金币不够，这件补给需要 $%d。可以换一件，或直接进入下一关。" % price)
-		hud.refresh_shop(team_wallet, purchased_shop_choices)
+		fx("hud", "show_shop_message", ["金币不够，这件补给需要 $%d。可以换一件，或直接进入下一关。" % price])
+		fx("hud", "refresh_shop", [team_wallet, purchased_shop_choices])
 		return
 	team_wallet -= price
-	audio_director.play("coin", -2.0)
+	fx("audio", "play", ["coin", -2.0])
 	purchased_shop_choices[choice] = true
 	var effect_message: String = ""
 	match choice:
@@ -588,13 +670,15 @@ func purchase_shop_item(choice: int) -> void:
 		3:
 			diamond_multiplier += 0.35
 			effect_message = "幸运灯已经点亮：后续钻石、福袋和叼钻石小猪价值提升 35%。"
-	hud.show_shop_message("购买成功 · 花费 $%d · 剩余可用金币 $%d\n%s" % [price, team_wallet, effect_message])
-	hud.refresh_shop(team_wallet, purchased_shop_choices)
+	fx("hud", "show_shop_message", ["购买成功 · 花费 $%d · 剩余可用金币 $%d\n%s" % [price, team_wallet, effect_message]])
+	fx("hud", "refresh_shop", [team_wallet, purchased_shop_choices])
 
 func continue_to_next_level() -> void:
 	if state != State.SHOP:
 		return
-	hud.hide_shop()
+	if sync.ask("next") or sync.must_wait():
+		return
+	fx("hud", "hide_shop", [])
 	current_level += 1
 	spawn_level()
 
@@ -672,7 +756,7 @@ func reset_combo() -> void:
 	combo_time = 0.0
 	last_delivery_player = 0
 	if hud != null:
-		hud.set_combo(0, 0.0)
+		fx("hud", "set_combo", [0, 0.0])
 
 func update_level_event(delta: float) -> void:
 	if not level_event_triggered:
@@ -704,9 +788,9 @@ func start_level_event(event_data: Dictionary) -> void:
 			item.set_event_active(is_item_boosted_by_event(item))
 	var title: String = String(event_data.get("title", "矿洞事件"))
 	var body: String = String(event_data.get("body", ""))
-	hud.show_event_banner(title, body, level_event_time)
-	feedback_director.play_level_event(title, Vector2(960.0, 410.0))
-	audio_director.play("event", 0.5)
+	fx("hud", "show_event_banner", [title, body, level_event_time])
+	fx("feedback", "play_level_event", [title, Vector2(960.0, 410.0)])
+	fx("audio", "play", ["event", 0.5])
 
 func end_level_event() -> void:
 	event_value_multiplier = 1.0
@@ -715,7 +799,7 @@ func end_level_event() -> void:
 	for item in mine_items:
 		if is_instance_valid(item):
 			item.set_event_active(false)
-	hud.hide_event_banner()
+	fx("hud", "hide_event_banner", [])
 
 func spawn_bonus_crystals() -> void:
 	var candidate_positions: Array[Vector2] = [
@@ -734,12 +818,9 @@ func spawn_bonus_crystals() -> void:
 		if not position_is_clear:
 			continue
 		var spec: Variant = MineSpawnSpecScript.new("gem", bonus_position, 480, 0.48)
-		var item: MineItem = MineItemScript.new() as MineItem
-		item.process_mode = Node.PROCESS_MODE_PAUSABLE
-		add_child(item)
-		item.configure(spec)
+		var item: MineItem = add_item(spec)
 		item.set_event_active(true)
-		mine_items.append(item)
+		sync.item_spawned_late(item)
 		spawned_count += 1
 		if spawned_count >= 2:
 			break
@@ -782,8 +863,8 @@ func advance_objective_for_item(item: MineItem, owner_id: int) -> int:
 		var p1_share: int = int(ceili(float(reward) * 0.5))
 		p1_money += p1_share
 		p2_money += reward - p1_share
-		feedback_director.play_level_event("任务完成！", Vector2(960.0, 470.0))
-		audio_director.play("event", -1.0)
+		fx("feedback", "play_level_event", ["任务完成！", Vector2(960.0, 470.0)])
+		fx("audio", "play", ["event", -1.0])
 		return reward
 	return 0
 
@@ -804,13 +885,15 @@ func _on_hook_launch(_player_id: int) -> void:
 	audio_director.play("launch", -1.0)
 
 func _on_empty_hook_returned(_player_id: int) -> void:
-	audio_director.play("miss", -3.0)
+	if sync.is_replica():
+		return
+	fx("audio", "play", ["miss", -3.0])
 	if state != State.PLAYING:
 		return
 	var penalty: float = MineLevelCatalog.miss_penalty(current_level) * GoldMinerDifficultyScript.miss_multiplier(game_settings.difficulty_id)
 	time_left = maxf(0.0, time_left - penalty)
 	show_toast("空钩 -%.1f 秒 · 看准轨迹再放钩" % penalty)
-	feedback_director.play_penalty(Vector2(960.0, 360.0), penalty)
+	fx("feedback", "play_penalty", [Vector2(960.0, 360.0), penalty])
 
 func update_hud() -> void:
 	hud.update_status(MineLevelCatalog.level_name(current_level), current_level + 1, run_money, level_money, current_goal(), int(ceili(time_left)), p1_dynamite, p2_dynamite, p1_money, p2_money, combo_count, combo_time, goal_reached, MineLevelCatalog.objective_text(current_level, objective_progress), GoldMinerDifficultyScript.display_name(game_settings.difficulty_id))
@@ -829,16 +912,18 @@ func configured_level_time(level_index: int) -> float:
 func show_menu() -> void:
 	get_tree().paused = false
 	state = State.MENU
-	hud.set_play_controls_visible(false, touch_enabled)
+	show_play_controls(false)
 	backdrop.set_level(0)
-	hud.hide_shop()
+	fx("hud", "hide_shop", [])
 	hud.hide_settings()
-	hud.update_status(MineLevelCatalog.level_name(0), 1, 0, 0, current_goal(), int(round(configured_level_time(0))), game_settings.initial_dynamite, game_settings.initial_dynamite, 0, 0, 0, 0.0, false, "", GoldMinerDifficultyScript.display_name(game_settings.difficulty_id))
-	hud.show_overlay("一二布布：黄金矿洞", "每关 45 秒；目标按七关累计收入计算，以前关卡赚到的钱始终有效。\n提前达标不会停表，超额收入会直接降低后续关卡压力。\n当前难度：%s%s" % [GoldMinerDifficultyScript.display_name(game_settings.difficulty_id), menu_record_suffix()], "选择难度后按 Enter / Space 开始")
-	hud.show_main_actions(game_settings.difficulty_id)
+	fx("hud", "update_status", [MineLevelCatalog.level_name(0), 1, 0, 0, current_goal(), int(round(configured_level_time(0))), game_settings.initial_dynamite, game_settings.initial_dynamite, 0, 0, 0, 0.0, false, "", GoldMinerDifficultyScript.display_name(game_settings.difficulty_id)])
+	fx("hud", "show_overlay", ["一二布布：黄金矿洞", "每关 45 秒；目标按七关累计收入计算，以前关卡赚到的钱始终有效。\n提前达标不会停表，超额收入会直接降低后续关卡压力。\n当前难度：%s%s" % [GoldMinerDifficultyScript.display_name(game_settings.difficulty_id), menu_record_suffix()], "选择难度后按 Enter / Space 开始"])
+	fx("hud", "show_main_actions", [game_settings.difficulty_id])
 
 func select_difficulty(difficulty_id: String) -> void:
 	if state != State.MENU:
+		return
+	if sync.ask("difficulty", difficulty_id):
 		return
 	game_settings.difficulty_id = GoldMinerDifficultyScript.normalize(difficulty_id)
 	var save_status: Error = game_settings.save_to_disk()
@@ -847,8 +932,10 @@ func select_difficulty(difficulty_id: String) -> void:
 		show_toast("难度已在本次游戏生效，但无法保存到本机。")
 
 func return_to_menu() -> void:
+	if sync.ask("menu"):
+		return
 	get_tree().paused = false
-	hud.set_play_controls_visible(false, touch_enabled)
+	show_play_controls(false)
 	clear_items()
 	for hook in hooks:
 		hook.begin_retract()
@@ -883,6 +970,9 @@ func toggle_fullscreen() -> void:
 
 func open_settings() -> void:
 	if state != State.MENU:
+		return
+	if sync.is_replica():
+		show_toast("游戏设置由先开房间的那台设备来改")
 		return
 	state = State.SETTINGS
 	hud.show_settings(game_settings.to_dictionary(), GoldMinerSettingsScript.default_dictionary())
@@ -938,7 +1028,7 @@ func item_name(kind: String) -> String:
 		_: return "矿物"
 
 func show_toast(message: String) -> void:
-	hud.show_toast(message)
+	fx("hud", "show_toast", [message])
 	toast_time = 1.35
 
 # --- Per-player split, local records and aim guide -------------------------

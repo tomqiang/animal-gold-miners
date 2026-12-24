@@ -10,6 +10,8 @@ const TREASURE_PIG: Texture2D = preload("res://assets/items/treasure_pig.png")
 const MINE_MERCHANT: Texture2D = preload("res://assets/items/mine_merchant.png")
 
 var kind: String = "gold_small"
+## Same number for the same item on both devices.
+var net_id: int = -1
 var value: int = 0
 var weight: float = 1.0
 var requires_team_lift: bool = false

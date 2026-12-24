@@ -7,6 +7,7 @@ signal exit_requested
 signal shop_choice_selected(choice: int)
 signal shop_continue_requested
 signal start_requested
+signal duo_requested
 signal settings_requested
 signal settings_applied(values: Dictionary)
 signal settings_cancelled
@@ -95,6 +96,7 @@ var header_rope_connector: Control
 var overlay_action_row: Control = Control.new()
 var pause_button: Button = Button.new()
 var touch_dynamite_buttons: Array[Button] = []
+var duo_button: Button = Button.new()
 
 func _ready() -> void:
 	layer = 10
@@ -492,6 +494,17 @@ func build_main_actions() -> void:
 	start_button.add_theme_stylebox_override("pressed", make_style(Color("1d6c37"), Color("a8d86a"), 16, 3))
 	start_button.pressed.connect(_on_start_pressed)
 	menu_actions.add_child(start_button)
+	duo_button.position = Vector2(266.0, 0.0)
+	duo_button.size = Vector2(244.0, 72.0)
+	duo_button.text = "两台设备"
+	duo_button.add_theme_font_size_override("font_size", 27)
+	duo_button.add_theme_color_override("font_color", Color("fff1c7"))
+	duo_button.add_theme_stylebox_override("normal", make_style(Color("87552d"), Color("e6b660"), 16, 3))
+	duo_button.add_theme_stylebox_override("hover", make_style(Color("a96e38"), Color("fff0a1"), 16, 3))
+	duo_button.add_theme_stylebox_override("pressed", make_style(Color("67401f"), Color("c68a42"), 16, 3))
+	duo_button.pressed.connect(func() -> void: duo_requested.emit())
+	duo_button.visible = false
+	menu_actions.add_child(duo_button)
 	settings_button.position = Vector2(401.0, 0.0)
 	settings_button.size = Vector2(375.0, 72.0)
 	settings_button.text = "游戏设置"
@@ -751,6 +764,17 @@ func show_event_banner(title: String, body: String, _duration: float) -> void:
 	event_panel.modulate = Color(1.0, 1.0, 1.0, 0.0)
 	event_panel.scale = Vector2.ONE * 0.86
 	event_panel.visible = true
+
+## Two-device play only exists on the web page.
+func set_duo_available(is_available: bool) -> void:
+	duo_button.visible = is_available
+	start_button.size.x = 244.0 if is_available else 375.0
+	settings_button.position.x = 532.0 if is_available else 401.0
+	settings_button.size.x = 244.0 if is_available else 375.0
+
+func hide_touch_dynamite(player_index: int) -> void:
+	if player_index >= 0 and player_index < touch_dynamite_buttons.size():
+		touch_dynamite_buttons[player_index].visible = false
 
 func hide_event_banner() -> void:
 	event_time = 0.0

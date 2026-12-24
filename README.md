@@ -17,6 +17,14 @@ Godot 4.7.1 本地双人合作黄金矿工游戏。
 - 布布：`↓` 放钩，`↑` 使用炸药。
 - `F11`：切换全屏。
 
+## 两台设备一起玩（只有网页版）
+
+- 主菜单「两台设备」打开进房界面，搭档打开同一个网页就能看到「搭档在等你」。
+- 每台设备只管自己的钩子：`S` 或 `↓` 放钩，`W` 或 `↑` 炸药，触屏点任意处放钩。
+- 先开房的那台是主机，跑完整的规则；另一台只显示，并把放钩、炸药、购买、暂停等请求发过去。
+- `scripts/net/DuoLink.gd` 通过网页的 `window.DuoGame` 收发（网站仓库 `public/games/online/godot.js`），`scripts/net/MineSync.gd` 负责快照、整局恢复和请求。
+- 控制器里两边都该看到、听到的东西要走 `fx("hud" | "feedback" | "audio", 方法, [参数])`，不要直接调。
+
 ## 新玩法反馈
 
 - 完整动作节奏：瞄准、蓄力、释放、飞行、咬住、按重量拉回、交付庆祝。
@@ -66,4 +74,5 @@ Godot 4.7.1 本地双人合作黄金矿工游戏。
 
 ```powershell
 Godot_v4.7.1-stable_win64.exe --headless --path . -s res://tests/GoldMinerSmoke.gd
+Godot_v4.7.1-stable_win64.exe --headless --fixed-fps 60 --path . -s res://tests/GoldMinerDuo.gd
 ```
